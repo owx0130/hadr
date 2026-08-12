@@ -11,7 +11,9 @@ session starts fresh) and every mutation rewrites it. It is never read back.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+import math
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 
@@ -39,21 +41,33 @@ class ReportStore:
     def __init__(self, path: Path | None = None):
         self._by_id: dict[str, Report] = {}  # dicts preserve insertion order
         self._path = path  # write-only debug log; clear it here if it exists
+        if self._path:
+            self._path.unlink(missing_ok=True)
+
+    def _log(self) -> None:
+        """Rewrite the whole debug log. Write-only; nothing ever reads it back."""
+        if self._path:
+            self._path.write_text(json.dumps([asdict(r) for r in self.all()], indent=2))
 
     def add(self, report: Report) -> Report:
         """Append evidence and return it (STORE-R1, STORE-R2). Idempotent by
         contact_id: a re-add of an existing contact_id is IGNORED (return the
         original, never overwrite - the store has no update). Log when
         path-backed."""
-        raise NotImplementedError("warm-up: add")
+        existing = self._by_id.get(report.contact_id)
+        if existing is not None:
+            return existing
+        self._by_id[report.contact_id] = report
+        self._log()
+        return report
 
     def get(self, contact_id: str) -> Report | None:
         """Return the stored report for contact_id, or None (STORE-R1)."""
-        raise NotImplementedError("warm-up: get")
+        return self._by_id.get(contact_id)
 
     def all(self) -> list[Report]:
         """All reports in insertion order."""
-        raise NotImplementedError("warm-up: all")
+        return list(self._by_id.values())
 
     def find_reports(
         self,
@@ -68,4 +82,21 @@ class ReportStore:
         whose coords is None is excluded while the spatial filter is active. A
         None time bound is open; a report whose tick is None is excluded when a
         time bound is set."""
-        raise NotImplementedError("warm-up: find_reports")
+        timed = start is not None or end is not None
+        out: list[Report] = []
+        for r in self.all():
+            # near+radius are a pair: one alone leaves the spatial filter off.
+            if near is not None and radius is not None:
+                if r.coords is None:
+                    continue  # unresolved location cannot satisfy a radius
+                if math.dist(r.coords, near) > radius:
+                    continue
+            if timed:
+                if r.tick is None:
+                    continue  # undelivered evidence cannot satisfy a window
+                if start is not None and r.tick < start:
+                    continue
+                if end is not None and r.tick > end:
+                    continue
+            out.append(r)
+        return out
